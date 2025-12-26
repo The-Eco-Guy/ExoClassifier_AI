@@ -248,9 +248,6 @@ See `requirements.txt` for complete dependency list with pinned versions.
 
 This project is provided for educational and research purposes.
 
-## Contact and Support
-
-For questions, issues, or collaboration inquiries, please refer to the project repository or contact the development team.
 
 ---
 
