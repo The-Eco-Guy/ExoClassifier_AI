@@ -22,12 +22,12 @@ This application provides both an interactive training pipeline and a real-time 
 
 ![Signal Inference Interface](images/UI.png)
 
-*Interactive prediction dashboard with astrophysical parameter controls, live classification results (94.86% confidence on PLANETARY CANDIDATE), and technical specifications sidebar*
+*Interactive prediction dashboard with astrophysical parameter controls, live class probabilities, and technical specifications sidebar*
 
 ### Machine Learning Pipeline
 - **Random Forest Classification**: Ensemble-based approach with optimal hyperparameter discovery via Optuna Bayesian optimization
-- **Stratified Group K-Fold Cross-Validation**: Domain-aware validation strategy that prevents data leakage across multiple candidates from the same host star
-- **Class Imbalance Handling**: Synthetic Minority Over-sampling Technique (SMOTE) to address disparities in planetary vs. false positive distributions
+- **Group-Aware Validation & Holdout**: Stratified group-aware cross-validation and group-preserving train/test partitioning to reduce host-star leakage
+- **Adaptive Class Imbalance Handling**: SMOTE for sufficiently populated minority classes, with RandomOverSampler fallback for low-sample regimes
 - **Comprehensive Preprocessing**: Median imputation, standard scaling, and automated feature alignment across NASA data formats
 
 ### Astrophysical Domain Engineering
@@ -44,12 +44,12 @@ This application provides both an interactive training pipeline and a real-time 
 | Hyperparameter Optimization | Optuna |
 | Data Processing | pandas, numpy |
 | Visualization | Plotly |
-| Deployment | Python 3.8+ |
+| Deployment | Python 3.10+ |
 
 ## Installation
 
 ### Prerequisites
-- Python 3.8 or higher
+- Python 3.10 or higher
 - pip or conda package manager
 
 ### Setup Instructions
@@ -91,9 +91,9 @@ The application will open in your default browser at `http://localhost:8501`
 
 #### 2. Model Training
 - Click "Initiate Model Training Pipeline" to start Optuna optimization
-- The system performs 10 Bayesian optimization trials with stratified group k-fold cross-validation
+- The system performs 10 Bayesian optimization trials with group-aware cross-validation (2-3 folds, based on class and group support)
 - Monitors ROC-AUC metric throughout hyperparameter search
-- Trains final model on 80% of data, evaluates on 20% test set
+- Trains final model on a group-preserving 80/20 split when host identifiers are available
 
 #### 3. Performance Evaluation
 - Review key metrics: ROC-AUC, optimal tree depth, training population size
@@ -130,7 +130,7 @@ SimpleImputer (Median Strategy)
     ↓
 StandardScaler
     ↓
-SMOTE (Class Balancing)
+Adaptive Sampler (SMOTE or RandomOverSampler)
     ↓
 Random Forest Classifier
     ↓
@@ -148,7 +148,7 @@ Optuna optimizes the following Random Forest parameters across 10 trials:
 | `min_samples_leaf` | 1-5 | ROC-AUC |
 | `class_weight` | balanced, None | ROC-AUC |
 
-The system uses StratifiedGroupKFold (k=3) to prevent leakage across multiple transit events from the same star.
+Cross-validation uses StratifiedGroupKFold with folds selected dynamically from available class/group support (up to k=3). Final evaluation uses a group-preserving holdout split when group identifiers are present.
 
 ## Feature Engineering
 
@@ -179,10 +179,21 @@ The model is evaluated using:
 - **Area Under ROC Curve (ROC-AUC)**: Primary optimization metric, ranges from 0 to 1
   - 1.0 = Perfect classification
   - 0.5 = Random guessing
-  - Ideal target: > 0.90
+    - Typical optimized range on provided sample data: 0.90-0.92
 
 - **Classification Report**: Precision, recall, and F1-score for both classes
 - **Confusion Matrix**: True positive, true negative, false positive, and false negative counts
+
+### Statistical Snapshot (Current Sample Datasets)
+
+| Dataset | Total Records | Labeled Records Used | Feature Count | Unique Groups |
+|---------|----------------|----------------------|---------------|---------------|
+| `sample_datasets/kepler.csv` | 9,564 | 9,564 | 10 | 8,214 |
+| `sample_datasets/k2.csv` | 4,004 | 3,982 | 7 | 1,552 |
+
+| Benchmark Run | Trials | ROC-AUC Min | ROC-AUC Mean | ROC-AUC Max | Holdout Rows |
+|---------------|--------|-------------|--------------|-------------|--------------|
+| Kepler subset smoke benchmark (first 350 rows) | 10 | 0.9012 | 0.9097 | 0.9147 | 60 |
 
 ## Project Structure
 
@@ -218,16 +229,16 @@ Bayesian optimization significantly outperforms exhaustive search by:
 2. Converging to optimal parameters in fewer trials (10 vs. 100+)
 3. Handling continuous and categorical parameters simultaneously
 
-### SMOTE for Class Imbalance
-The exoplanet candidate pool is inherently imbalanced (many false positives, fewer confirmed planets). SMOTE addresses this by:
-1. Generating synthetic minority (planetary) samples in feature space
-2. Preventing the model from simply predicting "false positive" for everything
-3. Improving recall on the minority class without significant precision loss
+### Adaptive Oversampling Strategy
+The exoplanet candidate pool is inherently imbalanced (many false positives, fewer confirmed planets). The training pipeline applies adaptive oversampling by:
+1. Using SMOTE when minority class support is sufficient for neighborhood synthesis
+2. Falling back to RandomOverSampler for low-sample minority regimes
+3. Preserving stable training behavior across both large and small catalog slices
 
 ## Limitations and Future Work
 
 ### Current Limitations
-- Model requires a minimum of 50 training samples for stable optimization
+- Optimal hyperparameter search quality depends on adequate class and group diversity
 - Feature availability depends on mission-specific data completeness
 - Transit-based classification cannot identify non-transiting or astrometric planets
 - Single-mode validation: classifier distinguishes planets from false positives, not planet types
@@ -251,6 +262,6 @@ This project is provided for educational and research purposes.
 
 ---
 
-**Last Updated**: December 2025  
+**Last Updated**: April 2026  
 **Status**: Active Development  
 **Compatibility**: Kepler, K2, TESS Archives

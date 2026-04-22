@@ -3,13 +3,13 @@ import pandas as pd
 import numpy as np
 import optuna
 import sys
-from sklearn.model_selection import StratifiedGroupKFold, cross_val_score, train_test_split
+from sklearn.model_selection import StratifiedGroupKFold, GroupShuffleSplit, cross_val_score, train_test_split
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, roc_auc_score, confusion_matrix
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 from imblearn.pipeline import Pipeline as ImbPipeline
-from imblearn.over_sampling import SMOTE
+from imblearn.over_sampling import RandomOverSampler, SMOTE
 import plotly.express as px
 
 # --- Page Config ---
@@ -97,8 +97,43 @@ def extract_features(df):
     
     return X
 
+def get_groups(df):
+    """Returns a stable grouping vector for group-aware validation/splitting."""
+    group_cols = ['kepid', 'tid', 'hostname', 'tic_id']
+    present_cols = [c for c in group_cols if c in df.columns]
+    if not present_cols:
+        return pd.Series(df.index, index=df.index)
+
+    group_series = df[present_cols[0]].copy()
+    if group_series.isna().any():
+        # Fallback to row index for missing group ids to keep each row addressable.
+        group_series = group_series.astype('object')
+        group_series[group_series.isna()] = df.index[group_series.isna()].astype(str)
+    return group_series
+
 def train_model_logic(X, y, groups):
     """Optimizes hyperparameters using Optuna and trains the final pipeline."""
+    valid_rows = ~X.isna().all(axis=1)
+    X = X.loc[valid_rows].copy()
+    y = y.loc[valid_rows].copy()
+    groups = pd.Series(groups, index=X.index)
+
+    if X.shape[1] == 0:
+        raise ValueError("No compatible feature columns found in the uploaded dataset.")
+
+    class_counts = y.value_counts()
+    if class_counts.shape[0] < 2:
+        raise ValueError("Training requires at least two target classes after cleaning.")
+
+    min_class_count = int(class_counts.min())
+    n_unique_groups = int(groups.nunique())
+    n_splits = min(3, min_class_count, n_unique_groups)
+
+    if min_class_count >= 7:
+        sampler = SMOTE(random_state=42, k_neighbors=min(5, min_class_count - 1))
+    else:
+        sampler = RandomOverSampler(random_state=42)
+
     def objective(trial):
         params = {
             'n_estimators': trial.suggest_int('n_estimators', 50, 200),
@@ -109,27 +144,42 @@ def train_model_logic(X, y, groups):
         pipeline = ImbPipeline([
             ('imputer', SimpleImputer(strategy='median')),
             ('scaler', StandardScaler()),
-            ('smote', SMOTE(random_state=42)),
+            ('sampler', sampler),
             ('rf', RandomForestClassifier(**params, random_state=42))
         ])
-        cv = StratifiedGroupKFold(n_splits=3)
+        cv = StratifiedGroupKFold(n_splits=n_splits)
         return cross_val_score(pipeline, X, y, groups=groups, cv=cv, scoring='roc_auc').mean()
 
-    study = optuna.create_study(direction='maximize')
-    study.optimize(objective, n_trials=10)
-    
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, stratify=y, random_state=42
-    )
+    if n_splits >= 2:
+        study = optuna.create_study(direction='maximize')
+        study.optimize(objective, n_trials=10)
+        best_params = study.best_params
+    else:
+        best_params = {
+            'n_estimators': 100,
+            'max_depth': 8,
+            'min_samples_leaf': 1,
+            'class_weight': 'balanced'
+        }
+
+    if n_unique_groups >= 2:
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
+        y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+    else:
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.2, stratify=y, random_state=42
+        )
     
     final_pipeline = ImbPipeline([
         ('imputer', SimpleImputer(strategy='median')),
         ('scaler', StandardScaler()),
-        ('smote', SMOTE(random_state=42)),
-        ('rf', RandomForestClassifier(**study.best_params, random_state=42))
+        ('sampler', sampler),
+        ('rf', RandomForestClassifier(**best_params, random_state=42))
     ])
     final_pipeline.fit(X_train, y_train)
-    return final_pipeline, X_test, y_test, study.best_params
+    return final_pipeline, X_test, y_test, best_params
 
 def main():
     # Header Section
@@ -160,9 +210,7 @@ def main():
                 if target_col:
                     df_raw['target'] = df_raw[target_col].apply(unify_labels)
                     df_clean = df_raw.dropna(subset=['target']).copy()
-                    
-                    group_cols = ['kepid', 'tid', 'hostname', 'tic_id']
-                    groups = df_clean[[c for c in group_cols if c in df_clean.columns][0]] if any(c in df_clean.columns for c in group_cols) else df_clean.index
+                    groups = get_groups(df_clean)
                     
                     X = extract_features(df_clean)
                     y = df_clean['target'].astype(int)
@@ -270,4 +318,4 @@ if __name__ == "__main__":
         main()
     else:
         print("\n[!] ERROR: Streamlit context not found.")
-        print("Execute using: streamlit run exoclassifier_app.py\n")
+        print("Execute using: streamlit run randomforest_TESS.py\n")
